@@ -16,8 +16,25 @@ namespace WS980ToMqtt
         static void Main(string[] args)
         {
             MyLogger.Init("Ws980ToMqttService",useFirstOccurenceListePara: false);
-            MyLogger.LogLevel = 4;
+            MyLogger.LogLevelEnum = LogLevelType.Info;
             MyLogger.AddEmailToInform("R.Petzoldt@web.de");
+
+            // Abstürze protokollieren: sonst endet der Prozess (z.B. bei einer Exception im
+            // Startup-Code auf dem Worker-Thread) ohne jede Log-Zeile zur Ursache.
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+            {
+                Exception ex = e.ExceptionObject as Exception;
+                MyLogger.Critical("UNHANDLED EXCEPTION (Terminating=" + e.IsTerminating + "): " + (ex != null ? ex.Message : e.ExceptionObject));
+                if (ex != null)
+                    MyLogger.LogException("UnhandledException", ex);
+            };
+            TaskScheduler.UnobservedTaskException += (s, e) =>
+            {
+                MyLogger.Err("Unobserved Task Exception: " + e.Exception.Message);
+                MyLogger.LogException("UnobservedTaskException", e.Exception);
+                e.SetObserved();
+            };
+
             try
             {
                 if ((args.GetLength(0) > 0) && (args[0] == @"/debug" || args[0] == "-debug"))

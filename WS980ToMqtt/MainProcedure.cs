@@ -1,5 +1,6 @@
 ﻿using MQTTnet;
 using MQTTnet.Client;
+using MQTTnet.Extensions.ManagedClient;
 using RpToolsNs;
 using System;
 using System.ComponentModel;
@@ -15,9 +16,7 @@ namespace WS980ToMqtt
         public bool stopPending = false;
         //public TimeSpan WaitTime =  new TimeSpan(0,0,15);  // in h,min,s
         static DateTime lastMeasureTime = DateTime.UtcNow;
-        static IMqttClient mqttClient;
-        static MqttClientOptions mqttClientOptions;
-        static readonly SemaphoreSlim _reconnectLock = new SemaphoreSlim(1, 1);
+        static IManagedMqttClient mqttClient;
         //String topicBase = "weatherstation/";
         DateTime now;
         DateTime waitUntilTime;
@@ -26,111 +25,100 @@ namespace WS980ToMqtt
 
         internal void Start()
         {
-            DateTime buildDate = new FileInfo(System.Reflection.Assembly.GetExecutingAssembly().Location).LastWriteTime;
-            String Version = "BuildDate = " + buildDate;
-
-            MyLogger.Info("-------------------------------------------------------------------------------------");
-            MyLogger.Info("  ws980ToMqttService wurde gestartet. " + Version);
-            MyLogger.Info("-------------------------------------------------------------------------------------");
-
-            GenericConfig<Config>.importConfig();
-            //GenericConfig<Config>.GenericInstance.exportConfig();   // nur zur Initialisierung
-
-
-
-            var WS980List = WS980.RequestAllStations();
-
-            while (WS980List.Count < 1)
+            try
             {
-                MyLogger.Err("keine Wetterstation gefunden, nächster Versuch in 60s");
-                Thread.Sleep(60000);
-                WS980List = WS980.RequestAllStations();
-            }
-            MyLogger.Info("Folgende Wetterstationen gefunden:");
-            int i = 1;
-            foreach (var item in WS980List)
-            {
-                MyLogger.Info("  {0}. {1}", i++, item.ToString());
-            }
-            ws980 = new WS980(WS980List[0]);
-            MyLogger.Info("1. Wetterstation ausgewählt");
-            while (!ws980.DataValid)
-            {
-                ws980.ReadParameter();
-                if (!ws980.DataValid)
+                DateTime buildDate = new FileInfo(System.Reflection.Assembly.GetExecutingAssembly().Location).LastWriteTime;
+                String Version = "BuildDate = " + buildDate;
+
+                MyLogger.Info("-------------------------------------------------------------------------------------");
+                MyLogger.Info("  ws980ToMqttService wurde gestartet. " + Version);
+                MyLogger.Info("-------------------------------------------------------------------------------------");
+
+                GenericConfig<Config>.ImportConfig();
+                //GenericConfig<Config>.GenericInstance.exportConfig();   // nur zur Initialisierung
+
+                var WS980List = WS980.RequestAllStations();
+
+                while (WS980List.Count < 1 && !stopPending)
                 {
-                    MyLogger.Err("ReadParameter nicht erfolgreich");
-                    MyLogger.Notfallmeldung("WS8´989ToMqtt.MainProcedure.Start; ws980.ReadParameter() liefert Fehler");
-                    Thread.Sleep(60000); // 60s warten dann wieder versuchen
+                    MyLogger.Err("keine Wetterstation gefunden, nächster Versuch in 60s");
+                    Thread.Sleep(60000);
+                    WS980List = WS980.RequestAllStations();
                 }
-            }
-            var mqttFactory = new MqttFactory();
-            mqttClient = mqttFactory.CreateMqttClient();
-            mqttClientOptions = new MqttClientOptionsBuilder()
-                .WithTcpServer(Config.Instance.Mqtt_Broker)
-                .WithCredentials(Config.Instance.Mqtt_User, Config.Instance.Mqtt_password.Decrypted)
-                .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
-                .Build();
-
-            mqttClient.ConnectedAsync += async e =>
-            {
-                MyLogger.Info("MQTT connected.");
-            };
-
-            mqttClient.DisconnectedAsync += async e =>
-            {
-                if (mqttClient.IsConnected)
+                if (stopPending)
+                {
+                    MyLogger.Info("MainProcedure.Start: Abbruch beim Hochlaufen (stopPending)");
                     return;
-                if (!await _reconnectLock.WaitAsync(0))
+                }
+                MyLogger.Info("Folgende Wetterstationen gefunden:");
+                int i = 1;
+                foreach (var item in WS980List)
+                {
+                    MyLogger.Info("  {0}. {1}", i++, item.ToString());
+                }
+                ws980 = new WS980(WS980List[0]);
+                MyLogger.Info("1. Wetterstation ausgewählt");
+                while (!ws980.DataValid && !stopPending)
+                {
+                    ws980.ReadParameter();
+                    if (!ws980.DataValid)
+                    {
+                        MyLogger.Err("ReadParameter nicht erfolgreich");
+                        MyLogger.Notfallmeldung("WS8´989ToMqtt.MainProcedure.Start; ws980.ReadParameter() liefert Fehler");
+                        Thread.Sleep(60000); // 60s warten dann wieder versuchen
+                    }
+                }
+                if (stopPending)
+                {
+                    MyLogger.Info("MainProcedure.Start: Abbruch beim Hochlaufen (stopPending)");
                     return;
-                try
+                }
+
+                // Managed MQTT-Client: ein einziger, interner Reconnect-Motor (Auto-Reconnect
+                // alle 5s). Kein handgeschriebener DisconnectedAsync-/Startup-Connect-Loop mehr,
+                // die sich gegenseitig behindern konnten ("connect/disconnect is pending").
+                var mqttFactory = new MqttFactory();
+                mqttClient = mqttFactory.CreateManagedMqttClient();
+
+                var clientOptions = new MqttClientOptionsBuilder()
+                    .WithTcpServer(Config.Instance.Mqtt_Broker)
+                    .WithCredentials(Config.Instance.Mqtt_User, Config.Instance.Mqtt_password.Decrypted)
+                    .WithKeepAlivePeriod(TimeSpan.FromSeconds(30))
+                    .Build();
+
+                var managedOptions = new ManagedMqttClientOptionsBuilder()
+                    .WithClientOptions(clientOptions)
+                    .WithAutoReconnectDelay(TimeSpan.FromSeconds(5))
+                    .WithMaxPendingMessages(30)   // ~ ein Messzyklus (Zeit + Sensoren)
+                    .WithPendingMessagesOverflowStrategy(MQTTnet.Server.MqttPendingMessagesOverflowStrategy.DropOldestQueuedMessage)
+                    .Build();
+
+                mqttClient.ConnectedAsync += e =>
+                {
+                    MyLogger.Info("MQTT connected.");
+                    return Task.CompletedTask;
+                };
+                mqttClient.DisconnectedAsync += e =>
                 {
                     MyLogger.Err("MQTT disconnected: " + e.ReasonString);
-                    int delaySeconds = 5;
-                    while (!stopPending)
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-                        if (mqttClient.IsConnected)
-                            return;
-                        try
-                        {
-                            MyLogger.Info("Trying MQTT reconnect...");
-                            await mqttClient.ConnectAsync(mqttClientOptions, CancellationToken.None);
-                            MyLogger.Info("MQTT reconnect successful.");
-                            return;
-                        }
-                        catch (Exception ex)
-                        {
-                            MyLogger.Err("MQTT reconnect failed: " + ex.Message);
-                            delaySeconds = Math.Min(delaySeconds * 2, 60);
-                        }
-                    }
-                }
-                finally
+                    return Task.CompletedTask;
+                };
+                mqttClient.ConnectingFailedAsync += e =>
                 {
-                    _reconnectLock.Release();
-                }
-            };
+                    MyLogger.Err("MQTT connect failed: " + (e.Exception != null ? e.Exception.Message : e.ConnectResult?.ReasonString));
+                    return Task.CompletedTask;
+                };
 
-            {
-                int delaySeconds = 5;
-                bool connected = false;
-                while (!connected)
-                {
-                    try
-                    {
-                        mqttClient.ConnectAsync(mqttClientOptions, CancellationToken.None).GetAwaiter().GetResult();
-                        connected = true;
-                    }
-                    catch (Exception ex)
-                    {
-                        MyLogger.Err("MQTT Verbindung zu {0} fehlgeschlagen: {1}, nächster Versuch in {2}s", Config.Instance.Mqtt_Broker, ex.Message, delaySeconds);
-                        Thread.Sleep(delaySeconds * 1000);
-                        delaySeconds = Math.Min(delaySeconds * 2, 60);
-                    }
-                }
+                mqttClient.StartAsync(managedOptions).GetAwaiter().GetResult();
+                MyLogger.Info("Sende MQTT an " + Config.Instance.Mqtt_Broker);
             }
-            MyLogger.Info("Sende MQTT an " + Config.Instance.Mqtt_Broker);
+            catch (Exception eX)
+            {
+                MyLogger.Critical("MainProcedure.Start: Fehler beim Hochlaufen: " + eX.Message);
+                MyLogger.LogException("MainProcedure.Start Startup", eX);
+                throw;
+            }
+
             int loopCounter = 0;
             int errorCounter = 0;
             do
@@ -205,19 +193,25 @@ namespace WS980ToMqtt
                 }
             } while (!stopPending);
             MyLogger.Info("MainProcedure.Start: Schleife beendet");
+
+            try
+            {
+                mqttClient?.StopAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                MyLogger.Err("MainProcedure.Start: Fehler beim MQTT-Stop: " + ex.Message);
+            }
         }
 
         private bool PublishMqtt(string topic, string payload)
         {
             try
             {
-                if (!mqttClient.IsConnected)
-                {
-                    MyLogger.Err("PublishMqtt: MQTT nicht verbunden, Reconnect läuft über DisconnectedAsync.");
-                    return false;
-                }
                 var applicationMessage = new MqttApplicationMessageBuilder().WithTopic(Config.Instance.Mqtt_TopicBase + topic).WithPayload(payload).Build();
-                mqttClient.PublishAsync(applicationMessage, CancellationToken.None).GetAwaiter().GetResult();
+                // In die Queue des Managed-Clients stellen; bei getrenntem Broker wird gepuffert
+                // (max. 30, dann ältester Eintrag verworfen) und nach Reconnect gesendet.
+                mqttClient.EnqueueAsync(applicationMessage).GetAwaiter().GetResult();
                 return true;
             }
             catch (Exception ex)

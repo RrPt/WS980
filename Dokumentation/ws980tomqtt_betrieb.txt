@@ -1,0 +1,112 @@
+====== WS980ToMqtt – Betrieb & MQTT-Anbindung ======
+
+Windows-Dienst, der die Wetterstation **WS980** (EasyWeather-WIFI, LAN) zyklisch
+ausliest und die Messwerte per **MQTT** an den Broker weitergibt (Auswertung u. a.
+in Home Assistant).
+
+  * Projekt: ''WS980ToMqtt'' (Solution ''WS980.sln'')
+  * Ziel-Framework: .NET Framework 4.8
+  * Dienstname: ''Ws980ToMqttService''
+  * Installationspfad (Zielrechner): ''C:\Program Files\Tools\WS980ToMqtt\''
+  * Deployment: Release-Build nach ''\\homeserver2\Tools\WS980ToMqtt\''
+
+===== Ablauf =====
+
+  - ''Program.Main'' initialisiert das Logging (''MyLogger'') und registriert
+    globale Handler für ''AppDomain.UnhandledException'' und
+    ''TaskScheduler.UnobservedTaskException'' – damit ein unerwarteter
+    Prozessabbruch **immer eine Ursache im Logfile** hinterlässt.
+  - ''Ws980ToMqttService.OnStart'' startet den Worker-Thread ''DoJob'' →
+    ''MainProcedure.Start()''.
+  - ''MainProcedure.Start()'':
+    - Konfiguration laden (''GenericConfig<Config>'').
+    - Wetterstation suchen (''WS980.RequestAllStations'') – Wiederholung alle 60 s,
+      bricht bei ''stopPending'' ab.
+    - Stationsparameter lesen (''ReadParameter'') – Wiederholung alle 60 s,
+      bricht bei ''stopPending'' ab.
+    - MQTT: **ManagedMqttClient** aufbauen und ''StartAsync'' (siehe unten).
+    - Hauptschleife im Intervall ''IntervalInSeconds'' (Default 15 s):
+      ''getData()'' → alle Sensoren als JSON per ''PublishMqtt'' in die MQTT-Queue.
+    - Stündlich (UTC-Stundenwechsel): ''SendSammelEmail'' + „N Schleifendurchläufe".
+  - ''OnStop'' setzt ''stopPending = true''. Die Schleifen prüfen das Flag, danach
+    stoppt ''Start()'' den MQTT-Client geordnet (''StopAsync'').
+
+===== MQTT-Anbindung (ab 09.09.2026) =====
+
+Verwendet wird **''MQTTnet.Extensions.ManagedClient''** (Version 4.3.6.1152,
+identisch zur ''MQTTnet''-Kernbibliothek).
+
+  * **Ein** interner Reconnect-Motor. Auto-Reconnect alle 5 s
+    (''WithAutoReconnectDelay'').
+  * Keep-Alive 30 s.
+  * Sende-Queue: max. 30 Nachrichten (''WithMaxPendingMessages(30)''),
+    bei Überlauf wird der **älteste** Eintrag verworfen
+    (''DropOldestQueuedMessage'') – für Wetterdaten ist der neueste Wert relevant.
+  * ''PublishMqtt'' ruft nur noch ''EnqueueAsync'' auf. Ist der Broker weg, wird
+    gepuffert und nach dem Reconnect gesendet – **keine Exception-Flut** mehr.
+  * Log-Zeilen: ''MQTT connected.'' / ''MQTT disconnected: ...'' /
+    ''MQTT connect failed: ...''.
+
+==== Verhalten im Wartungsfenster (Broker kurz weg) ====
+
+  - ''MQTT disconnected'' wird **einmal** protokolliert.
+  - Danach periodisch ''MQTT connect failed'' im 5-s-Takt, während der
+    Managed-Client selbstständig neu verbindet.
+  - Messwerte laufen weiter in die Queue (max. 30, dann Drop-Oldest).
+  - Broker wieder da → ''MQTT connected'', gepufferte Werte werden gesendet.
+  - Der frühere Fehler //„Not allowed to connect while connect/disconnect is
+    pending"// kann nicht mehr auftreten (es gibt keine konkurrierende
+    Startup-Connect-Schleife mehr).
+
+===== Windows-Dienst: Wiederherstellung =====
+
+Der Zielrechner HOMESERVER2 hat ein **nächtliches Wartungs-/Reboot-Fenster
+(~00:30)**. Damit der Dienst danach zuverlässig wieder läuft, auf dem Zielrechner
+einmalig setzen:
+
+<code>
+sc failure Ws980ToMqttService reset= 86400 actions= restart/30000/restart/60000/restart/120000
+sc failureflag Ws980ToMqttService 1
+sc config Ws980ToMqttService start= delayed-auto
+</code>
+
+  * ''actions=...'' – Neustart auch **bei nachfolgenden Fehlern** (Windows-Standard
+    ist „Keine Aktion" → Dienst bleibt sonst gestoppt).
+  * ''failureflag 1'' – Wiederherstellung auch bei „sauberem" Prozess-Exit
+    (Exit-Code ≠ 0), nicht nur bei Crash.
+  * ''delayed-auto'' – verzögerter Autostart, damit nach dem Reboot der
+    MQTT-Broker (Mosquitto) zuerst oben ist.
+
+===== Changelog =====
+
+==== 2026-09-09 – MQTT-Reconnect gehärtet, Crash-Diagnose ====
+
+**Vorfall (Nacht 09.09.2026):** Um ~00:30 war der lokale MQTT-Broker
+(127.0.0.1:1883) durch das nächtliche Wartungsfenster von HOMESERVER2 ~1,5 min
+weg. Der Dienst startete in diesem Zeitraum 2× neu (Host fährt runter/hoch) und
+lief morgens nicht mehr.
+
+Ursachen:
+  * Nach jedem Neustart kollidierten die synchrone Startup-Connect-Schleife und
+    der ''DisconnectedAsync''-Reconnect-Handler → //„Not allowed to connect while
+    connect/disconnect is pending"//. Das ''SemaphoreSlim'' aus Commit ''82b6f02''
+    schützte nur mehrere ''DisconnectedAsync''-Handler gegeneinander.
+  * Der komplette Startup-Code lief ohne ''try/catch'' und ohne
+    ''UnhandledException''-Handler → Prozess-Exit **ohne Log-Zeile zur Ursache**.
+  * Windows-Dienst-Wiederherstellung stand auf „Keine Aktion" bei nachfolgenden
+    Fehlern → Dienst blieb nach 2 Fehlversuchen gestoppt.
+
+Änderungen:
+  * Hand-Reconnect (2 Schleifen + ''SemaphoreSlim'') ersetzt durch
+    ''MQTTnet.Extensions.ManagedClient'' mit eingebautem Auto-Reconnect und
+    Sende-Queue.
+  * ''PublishMqtt'' → ''EnqueueAsync'' (kein „nicht verbunden"-Sonderfall mehr).
+  * Globale ''AppDomain.UnhandledException''- und
+    ''TaskScheduler.UnobservedTaskException''-Handler in ''Program.Main''.
+  * Startup-Block in ''MainProcedure.Start()'' in ''try/catch'' (Ursache loggen,
+    dann ''throw''); Startup-Schleifen respektieren ''stopPending''.
+  * ''MainProcedure.Start()'' stoppt den MQTT-Client am Schleifenende
+    (''StopAsync'').
+  * Neues NuGet-Paket ''MQTTnet.Extensions.ManagedClient'' 4.3.6.1152
+    (''packages.config'' + ''.csproj''). Vor dem Build ggf. ''nuget restore''.
+  * Betriebs-Empfehlung: Dienst-Wiederherstellung wie oben konfigurieren.
