@@ -31,7 +31,7 @@ namespace WS980Test
             //timer1.Start();
         }
 
-        byte size = 0xf5;
+        //byte size = 0xf5;
         private void button1_Click(object sender, EventArgs e)
         {
             //ws980.CompareEpromStart();
@@ -105,8 +105,8 @@ namespace WS980Test
         private void btnClearHistory_Click(object sender, EventArgs e)
         {
             throw new Exception("Funktion gesperrt");
-            var erg = ws980.ClearAllHistory();
-            Tools.WriteLine("Ergebnis von ClearAllHistory: {0}", erg);
+            //var erg = ws980.ClearAllHistory();
+            //Tools.WriteLine("Ergebnis von ClearAllHistory: {0}", erg);
         }
 
         private void btnClearMaxMinDay_Click(object sender, EventArgs e)

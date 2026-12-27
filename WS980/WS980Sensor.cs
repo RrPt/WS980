@@ -22,7 +22,7 @@ namespace WS980_NS
         private DateTime time = new DateTime(2019, 1, 1);
         private WS980DataItemDef itemDef;
         private double scale = 1.0;
-        private bool _isValid;
+        //private bool _isValid;
 
         public WS980Sensor(WS980DataItemDef itemDef)
         {
