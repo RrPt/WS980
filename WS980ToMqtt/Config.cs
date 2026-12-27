@@ -28,7 +28,7 @@ public class Config : ConfigBase
     public CryptedString Mqtt_password
     {
         get => mqtt_password; 
-        set => mqtt_password = GenericConfig<Config>.Instance.EncryptIfNessesary(value, null, CryptedStringEncryptionScopeType.LocalMachine);
+        set => mqtt_password = GenericConfig<Config>.Instance.EncryptIfNecessary(value, null, CryptedStringEncryptionScopeType.LocalMachine);
     }
 
     /// <summary>

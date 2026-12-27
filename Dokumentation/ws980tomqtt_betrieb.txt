@@ -33,7 +33,7 @@ in Home Assistant).
 
 ===== MQTT-Anbindung (ab 09.09.2026) =====
 
-Verwendet wird **''MQTTnet.Extensions.ManagedClient''** (Version 4.3.6.1152,
+Verwendet wird **''MQTTnet.Extensions.ManagedClient''** (Version 4.3.7.1207,
 identisch zur ''MQTTnet''-Kernbibliothek).
 
   * **Ein** interner Reconnect-Motor. Auto-Reconnect alle 5 s
@@ -78,6 +78,22 @@ sc config Ws980ToMqttService start= delayed-auto
     MQTT-Broker (Mosquitto) zuerst oben ist.
 
 ===== Changelog =====
+
+==== 2026-12-27 – Pakete aktualisiert, Sicherheitslücken geschlossen ====
+
+  * ''System.Text.Json'' und zugehörige Microsoft-Pakete auf 11.0.1 (schließt
+    CVE-2026-128145 und CVE-2026-136570), jetzt einheitlich in ''WS980'' und
+    ''WS980ToMqtt''.
+  * ''MQTTnet'' und ''ManagedClient'' auf 4.3.7.1207. MQTTnet 5 ist nicht
+    möglich: kein .NET Framework 4.8 und kein ''ManagedClient'' mehr.
+  * RpTools 2026.12.27 mit MailKit 5.2.0.
+  * ''App.config'': Redirect für ''System.Runtime.CompilerServices.Unsafe'' auf
+    6.0.3.0 korrigiert (6.0.0.0 führte zu ''FileLoadException''), Redirect für
+    ''System.ValueTuple'' entfernt (in .NET Framework 4.8 enthalten).
+  * ''WS980Test'' auf .NET Framework 4.8 angehoben.
+  * Beim Ausrollen ''WS980ToMqtt.exe.config'' **mitkopieren** und die nicht mehr
+    benötigten DLLs ''MimeKit.dll'', ''BouncyCastle.Cryptography.dll'' und
+    ''System.Security.Cryptography.Pkcs.dll'' im Zielordner entfernen.
 
 ==== 2026-09-09 – MQTT-Reconnect gehärtet, Crash-Diagnose ====
 
